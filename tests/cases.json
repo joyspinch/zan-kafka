@@ -1,0 +1,7 @@
+{
+  "kafka_wire_protocol": {
+    "arc": true,
+    "out": "tests/conformance/kafka_wire_protocol.out",
+    "src": "tests/conformance/kafka_wire_protocol.zan"
+  }
+}
