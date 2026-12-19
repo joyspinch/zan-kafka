@@ -294,14 +294,14 @@ public class KafkaConnection {
                 if (nc < (long)(received + want)) { nc = (long)(received + want); }
                 if (nc > (long)totalLen) { nc = (long)totalLen; }
                 byte[] grown = new byte[(int)nc];
-                if (received > 0) { NativeMemory.Copy((nint)grown, (nint)buf, received); }
+                if (received > 0) { Array.Copy(buf, 0, grown, 0, received); }
                 buf = grown;
                 cap = (int)nc;
             }
             byte[] chunkBuf = new byte[want];
             int got = await this.ReadExactAsync(s, chunkBuf, want);
             if (got < want) { return null; }
-            NativeMemory.Copy((nint)buf + (nint)received, (nint)chunkBuf, want);
+            Array.Copy(chunkBuf, 0, buf, received, want);
             received = received + want;
         }
         return buf;

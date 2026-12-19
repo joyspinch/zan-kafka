@@ -260,7 +260,7 @@ public class KafkaRecord {
 
         // 直接对内部缓冲算硬件加速 Castagnoli CRC32C 并回填，最终只做一次 ToBytes 切片拷贝
         int crcDataLen = totalLen - crcStartOffset;
-        int crcVal = (int)NativeMemory.Crc32C((nint)bw.Buffer() + (nint)crcStartOffset, crcDataLen);
+        int crcVal = (int)Buffer.Crc32C(bw.Buffer(), crcStartOffset, crcDataLen);
         bw.PatchInt32(crcOffset, crcVal);
 
         return bw.ToBytes();
@@ -287,7 +287,7 @@ public class KafkaRecord {
             int crcStart = r.Position();
             int crcLen = nextBatchPos - crcStart;
             if (crcLen < 40) { break; }
-            int actualCrc = (int)NativeMemory.Crc32C((nint)data + (nint)crcStart, crcLen);
+            int actualCrc = (int)Buffer.Crc32C(data, crcStart, crcLen);
             if (actualCrc != crc) { break; }
             int attr = r.ReadInt16();
             if ((attr & 7) != 0) {
