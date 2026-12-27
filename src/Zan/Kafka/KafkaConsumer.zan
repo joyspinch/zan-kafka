@@ -50,7 +50,7 @@ public class KafkaConsumer {
         w.WriteInt32(partition);
         w.WriteInt64(timestamp);
 
-        KafkaReader r = await this.conn.SendRequestAsync(KafkaConstants.API_LIST_OFFSETS, 1, w.ToBytes());
+        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_LIST_OFFSETS, 1, w.Buffer(), w.Length());
         if (r == null) { return -1L; }
 
         if (r.Remaining() < 4) { return -1L; }
@@ -112,7 +112,7 @@ public class KafkaConsumer {
         w.WriteInt32(this.maxBytes);
 
         // 2. 发送请求
-        KafkaReader r = await this.conn.SendRequestAsync(KafkaConstants.API_FETCH, 5, w.ToBytes());
+        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_FETCH, 5, w.Buffer(), w.Length());
         if (r == null) { return result; }
 
         // 3. 解析 FetchResponse v5（分区头含 last_stable_offset 与
@@ -147,17 +147,18 @@ public class KafkaConsumer {
         }
         if (r.Remaining() < 4) { return result; }
 
-        // record_set 二进制消息块 (32-bit length prefix + RecordBatch bytes)
-        byte[] recordSetBytes = r.ReadBytes();
-        if (recordSetBytes != null && recordSetBytes.Length > 0) {
-            List<KafkaRecord> batch = KafkaRecord.ParseRecordBatch(recordSetBytes, 0, recordSetBytes.Length);
-            for (int i = 0; i < batch.Count; i = i + 1) {
-                KafkaRecord rec = batch[i];
-                result.Add(rec);
-                if (rec.offset >= this.currentOffset) {
-                    this.currentOffset = rec.offset + 1L;
+        // record_set 二进制消息块 (直接切片零拷贝解析，免整块 ReadBytes 与二次 List 拷贝)
+        int recordSetLen = r.ReadInt32();
+        if (recordSetLen > 0 && recordSetLen <= r.Remaining()) {
+            List<KafkaRecord> batch = KafkaRecord.ParseRecordBatch(r.RawBuffer(), r.Position(), recordSetLen);
+            int bcnt = batch.Count;
+            for (int i = 0; i < bcnt; i = i + 1) {
+                long off = batch[i].offset;
+                if (off >= this.currentOffset) {
+                    this.currentOffset = off + 1L;
                 }
             }
+            return batch;
         }
 
         return result;

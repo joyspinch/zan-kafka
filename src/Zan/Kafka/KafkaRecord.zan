@@ -46,12 +46,132 @@ public class KafkaRecord {
 
     private static int Varint64Size(long v) {
         ulong u = (ulong)((v << 1) ^ (v >> 63));
+        if (u < 128UL) { return 1; }
         int n = 1;
         while (u >= 128UL) {
             u = u >> 7;
             n = n + 1;
         }
         return n;
+    }
+
+    private static void WriteI16BEAt(nint dp, int pos, int v) {
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((v >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)(v & 255));
+    }
+
+    private static void WriteI32BEAt(nint dp, int pos, int v) {
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((v >> 24) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)((v >> 16) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 2), (byte)((v >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 3), (byte)(v & 255));
+    }
+
+    private static void WriteI64BEAt(nint dp, int pos, long v) {
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((v >> 56) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)((v >> 48) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 2), (byte)((v >> 40) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 3), (byte)((v >> 32) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 4), (byte)((v >> 24) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 5), (byte)((v >> 16) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 6), (byte)((v >> 8) & 255L));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 7), (byte)(v & 255L));
+    }
+
+    private static int WriteVarint32At(nint dp, int pos, int v) {
+        uint u = (uint)((v << 1) ^ (v >> 31));
+        if (u < 128U) {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
+            return pos + 1;
+        }
+        while (u >= 128U) {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((u & 127U) | 128U));
+            pos = pos + 1;
+            u = u >> 7;
+        }
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
+        return pos + 1;
+    }
+
+    private static int WriteVarint64At(nint dp, int pos, long v) {
+        ulong u = (ulong)((v << 1) ^ (v >> 63));
+        if (u < 128UL) {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
+            return pos + 1;
+        }
+        while (u >= 128UL) {
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((u & 127UL) | 128UL));
+            pos = pos + 1;
+            u = u >> 7;
+        }
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
+        return pos + 1;
+    }
+
+    private static int ReadI16BEAt(nint dp, int pos) {
+        int b0 = (int)(sbyte)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
+        int b1 = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1));
+        return (b0 << 8) | b1;
+    }
+
+    private static int ReadI32BEAt(nint dp, int pos) {
+        return ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 24)
+            | ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 16)
+            | ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 8)
+            | (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3));
+    }
+
+    private static long ReadI64BEAt(nint dp, int pos) {
+        return ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 56)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 48)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 40)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3)) << 32)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 4)) << 24)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 5)) << 16)
+            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 6)) << 8)
+            | (long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 7));
+    }
+
+    private static int ReadVarint32At(nint dp, int pos, int limit, out int nextPos) {
+        if (pos >= limit) { nextPos = pos; return 0; }
+        int b0 = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
+        if (b0 < 128) {
+            nextPos = pos + 1;
+            return (int)(((uint)b0 >> 1) ^ (uint)(-(b0 & 1)));
+        }
+        uint u = (uint)(b0 & 127);
+        int shift = 7;
+        int p = pos + 1;
+        while (p < limit && shift < 35) {
+            int b = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
+            p = p + 1;
+            u = u | ((uint)(b & 127) << shift);
+            if (b < 128) { break; }
+            shift = shift + 7;
+        }
+        nextPos = p;
+        return (int)((u >> 1) ^ (uint)(-(int)(u & 1U)));
+    }
+
+    private static long ReadVarint64At(nint dp, int pos, int limit, out int nextPos) {
+        if (pos >= limit) { nextPos = pos; return 0L; }
+        int b0 = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
+        if (b0 < 128) {
+            nextPos = pos + 1;
+            return (long)(((ulong)b0 >> 1) ^ (ulong)(-(long)(b0 & 1)));
+        }
+        ulong u = (ulong)(b0 & 127);
+        int shift = 7;
+        int p = pos + 1;
+        while (p < limit && shift < 70) {
+            int b = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
+            p = p + 1;
+            u = u | ((ulong)(b & 127) << shift);
+            if (b < 128) { break; }
+            shift = shift + 7;
+        }
+        nextPos = p;
+        return (long)((u >> 1) ^ (ulong)(-(long)(u & 1UL)));
     }
 
     // 将单条消息直写目标 writer（预算 bodyLen 零 scratch 中转与二次拷贝）
@@ -193,126 +313,295 @@ public class KafkaRecord {
         return rec;
     }
 
-    // 构建符合 Kafka 0.11+ 生产标准的 RecordBatch (包含硬件 CRC32C 校验与 Magic=2)
+    // 构建符合 Kafka 0.11+ 生产标准的 RecordBatch (单次精确分配 + 硬件 CRC32C + Magic=2)
     public static byte[] BuildRecordBatch(long baseOffset, List<KafkaRecord> records) {
         if (records == null || records.Count == 0) { return new byte[0]; }
-        int estCap = 64 + records.Count * 64;
-        if (estCap < 512) { estCap = 512; }
-        KafkaWriter bw = new KafkaWriter(estCap);
+        int cnt = records.Count;
 
-        // 1. baseOffset (8 bytes)
-        bw.WriteInt64(baseOffset);
-
-        // 2. batchLength 占位符 (4 bytes, offset = 8)
-        int batchLengthOffset = bw.Length();
-        bw.WriteInt32(0);
-
-        // 3. partitionLeaderEpoch (4 bytes)
-        bw.WriteInt32(0);
-
-        // 4. magic (1 byte = 2)
-        bw.WriteInt8(KafkaConstants.RECORD_BATCH_MAGIC);
-
-        // 5. crc 占位符 (4 bytes, offset = 17)
-        int crcOffset = bw.Length();
-        bw.WriteInt32(0);
-
-        // CRC 校验覆盖从 attributes 开始到 RecordBatch 结束的所有字节
-        int crcStartOffset = bw.Length();
-
-        // 6. attributes (2 bytes, 0=无压缩)
-        bw.WriteInt16(0);
-
-        // 7. lastOffsetDelta (4 bytes)
-        int lastDelta = records.Count - 1;
-        bw.WriteInt32(lastDelta);
-
-        // 8. firstTimestamp 与 maxTimestamp (各 8 bytes，严格 UTC Unix 毫秒)
         long now = DateTime.GetCurrentUnixMilliseconds();
         long firstTs = now;
         long maxTs = now;
-        for (int i = 0; i < records.Count; i = i + 1) {
-            if (records[i] != null && records[i].timestamp > maxTs) {
-                maxTs = records[i].timestamp;
+        int[] bodyLens = new int[cnt];
+        List<string>[] hdrKeys = null;
+        string[][] hdrVals = null;
+        int recordsBytes = 0;
+
+        for (int i = 0; i < cnt; i = i + 1) {
+            KafkaRecord rec = records[i];
+            if (rec == null) {
+                // 空记录：attr(1) + tsDelta(0:1) + offDelta + kLen(-1:1) + vLen(-1:1) + hCount(0:1)
+                int bl = 5 + KafkaRecord.Varint32Size(i);
+                bodyLens[i] = bl;
+                recordsBytes = recordsBytes + KafkaRecord.Varint32Size(bl) + bl;
+                continue;
+            }
+            if (rec.timestamp > maxTs) { maxTs = rec.timestamp; }
+            long tsDelta = rec.timestamp > 0L ? rec.timestamp - firstTs : 0L;
+            int kLen = rec.key == null ? -1 : rec.key.Length;
+            int vLen = rec.value == null ? -1 : rec.value.Length;
+            int bl = 1 + (tsDelta == 0L ? 1 : KafkaRecord.Varint64Size(tsDelta)) + KafkaRecord.Varint32Size(i)
+                + (kLen < 64 ? 1 : KafkaRecord.Varint32Size(kLen)) + (kLen > 0 ? kLen : 0)
+                + (vLen < 64 ? 1 : KafkaRecord.Varint32Size(vLen)) + (vLen > 0 ? vLen : 0);
+            if (rec.headers != null && rec.headers.Count > 0) {
+                if (hdrKeys == null) {
+                    hdrKeys = new List<string>[cnt];
+                    hdrVals = new string[cnt][];
+                }
+                List<string> hks = rec.headers.Keys;
+                hdrKeys[i] = hks;
+                int hcnt = hks.Count;
+                string[] hvs = new string[hcnt];
+                hdrVals[i] = hvs;
+                bl = bl + KafkaRecord.Varint32Size(hcnt);
+                for (int h = 0; h < hcnt; h = h + 1) {
+                    string hk = hks[h];
+                    string hv = rec.headers[hk];
+                    hvs[h] = hv;
+                    int hkl = hk.Length;
+                    bl = bl + (hkl < 64 ? 1 : KafkaRecord.Varint32Size(hkl)) + hkl;
+                    if (hv == null) {
+                        bl = bl + 1;
+                    } else {
+                        int hvl = hv.Length;
+                        bl = bl + (hvl < 64 ? 1 : KafkaRecord.Varint32Size(hvl)) + hvl;
+                    }
+                }
+            } else {
+                bl = bl + 1; // varint(0)
+            }
+            bodyLens[i] = bl;
+            recordsBytes = recordsBytes + (bl < 64 ? 1 : KafkaRecord.Varint32Size(bl)) + bl;
+        }
+
+        int totalLen = 61 + recordsBytes;
+        byte[] buf = new byte[totalLen];
+        nint dp = (nint)buf;
+
+        // 61 字节固定 RecordBatch v2 头部
+        KafkaRecord.WriteI64BEAt(dp, 0, baseOffset);
+        KafkaRecord.WriteI32BEAt(dp, 8, totalLen - 12); // batchLength
+        KafkaRecord.WriteI32BEAt(dp, 12, 0);            // partitionLeaderEpoch
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)16, (byte)KafkaConstants.RECORD_BATCH_MAGIC);
+        // offset 17..20: CRC32C 占位，写入全部记录后原地回填
+        KafkaRecord.WriteI16BEAt(dp, 21, 0);            // attributes (0=无压缩)
+        KafkaRecord.WriteI32BEAt(dp, 23, cnt - 1);      // lastOffsetDelta
+        KafkaRecord.WriteI64BEAt(dp, 27, firstTs);
+        KafkaRecord.WriteI64BEAt(dp, 35, maxTs);
+        KafkaRecord.WriteI64BEAt(dp, 43, -1L);          // producerId
+        KafkaRecord.WriteI16BEAt(dp, 51, -1);           // producerEpoch
+        KafkaRecord.WriteI32BEAt(dp, 53, -1);           // baseSequence
+        KafkaRecord.WriteI32BEAt(dp, 57, cnt);          // records count
+
+        int pos = 61;
+        for (int i = 0; i < cnt; i = i + 1) {
+            KafkaRecord rec = records[i];
+            int bl = bodyLens[i];
+            pos = KafkaRecord.WriteVarint32At(dp, pos, bl);
+            NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)0); // attributes
+            pos = pos + 1;
+            if (rec == null) {
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)0); // tsDelta=0
+                pos = pos + 1;
+                pos = KafkaRecord.WriteVarint32At(dp, pos, i);
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // kLen=-1 (zigzag 1)
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)1); // vLen=-1
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 2), (byte)0); // hCount=0
+                pos = pos + 3;
+                continue;
+            }
+            if (rec.timestamp <= 0L) {
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)0);
+                pos = pos + 1;
+            } else {
+                pos = KafkaRecord.WriteVarint64At(dp, pos, rec.timestamp - firstTs);
+            }
+            pos = KafkaRecord.WriteVarint32At(dp, pos, i);
+
+            if (rec.key == null) {
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // zigzag(-1)
+                pos = pos + 1;
+            } else {
+                int kLen = rec.key.Length;
+                pos = KafkaRecord.WriteVarint32At(dp, pos, kLen);
+                if (kLen > 0) {
+                    NativeMemory.Copy(dp + (nint)pos, (nint)rec.key, kLen);
+                    pos = pos + kLen;
+                }
+            }
+
+            if (rec.value == null) {
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // zigzag(-1)
+                pos = pos + 1;
+            } else {
+                int vLen = rec.value.Length;
+                pos = KafkaRecord.WriteVarint32At(dp, pos, vLen);
+                if (vLen > 0) {
+                    NativeMemory.Copy(dp + (nint)pos, (nint)rec.value, vLen);
+                    pos = pos + vLen;
+                }
+            }
+
+            if (hdrKeys == null || hdrKeys[i] == null) {
+                NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)0);
+                pos = pos + 1;
+            } else {
+                List<string> hks = hdrKeys[i];
+                string[] hvs = hdrVals[i];
+                int hcnt = hks.Count;
+                pos = KafkaRecord.WriteVarint32At(dp, pos, hcnt);
+                for (int h = 0; h < hcnt; h = h + 1) {
+                    string hk = hks[h];
+                    int hkLen = hk.Length;
+                    pos = KafkaRecord.WriteVarint32At(dp, pos, hkLen);
+                    if (hkLen > 0) {
+                        NativeMemory.Copy(dp + (nint)pos, (nint)hk, hkLen);
+                        pos = pos + hkLen;
+                    }
+                    string hv = hvs[h];
+                    if (hv == null) {
+                        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // zigzag(-1)
+                        pos = pos + 1;
+                    } else {
+                        int hvLen = hv.Length;
+                        pos = KafkaRecord.WriteVarint32At(dp, pos, hvLen);
+                        if (hvLen > 0) {
+                            NativeMemory.Copy(dp + (nint)pos, (nint)hv, hvLen);
+                            pos = pos + hvLen;
+                        }
+                    }
+                }
             }
         }
-        bw.WriteInt64(firstTs);
-        bw.WriteInt64(maxTs);
 
-        // 9. producerId (8 bytes), producerEpoch (2 bytes), baseSequence (4 bytes)
-        bw.WriteInt64(-1L);
-        bw.WriteInt16(-1);
-        bw.WriteInt32(-1);
-
-        // 10. records count (4 bytes)
-        bw.WriteInt32(records.Count);
-
-        // 11. 写入每条 Record（预算长度直写，零逐条中间分配与二次拷贝）
-        for (int i = 0; i < records.Count; i = i + 1) {
-            KafkaRecord rec = records[i] != null ? records[i] : new KafkaRecord();
-            rec.EncodeRecordInto(bw, firstTs, i);
-        }
-
-        // 回填 batchLength (从 partitionLeaderEpoch 到结尾的字节长度)
-        int totalLen = bw.Length();
-        int batchLen = totalLen - (batchLengthOffset + 4);
-        bw.PatchInt32(batchLengthOffset, batchLen);
-
-        // 直接对内部缓冲算硬件加速 Castagnoli CRC32C 并回填，最终只做一次 ToBytes 切片拷贝
-        int crcDataLen = totalLen - crcStartOffset;
-        int crcVal = (int)Buffer.Crc32C(bw.Buffer(), crcStartOffset, crcDataLen);
-        bw.PatchInt32(crcOffset, crcVal);
-
-        return bw.ToBytes();
+        // 原地硬件加速 Castagnoli CRC32C 回填（零二次拷贝）
+        int crcVal = (int)Buffer.Crc32C(buf, 21, totalLen - 21);
+        KafkaRecord.WriteI32BEAt(dp, 17, crcVal);
+        return buf;
     }
 
-    // 从二进制字节流解析连续的 RecordBatch 序列并提取所有消息
+    // 从二进制字节流解析连续的 RecordBatch 序列并提取所有消息（直接指针扫描，零包装调用开销）
     public static List<KafkaRecord> ParseRecordBatch(byte[] data, int offset, int length) {
         List<KafkaRecord> list = new List<KafkaRecord>();
-        if (data == null || offset < 0 || length < 61 || offset > data.Length - length) { return list; } // 最小 RecordBatch 头部长度 61 字节
-        KafkaReader r = new KafkaReader(data, offset, length);
+        if (data == null || offset < 0 || length < 61 || offset > data.Length - length) { return list; }
 
-        while (r.Remaining() >= 61) {
-            int batchStart = r.Position();
-            long baseOffset = r.ReadInt64();
-            int batchLen = r.ReadInt32();
-            if (batchLen < 49 || r.Remaining() < batchLen) { break; }
+        nint dp = (nint)data;
+        int endAll = offset + length;
+        int pos = offset;
+
+        while (endAll - pos >= 61) {
+            int batchStart = pos;
+            long baseOffset = KafkaRecord.ReadI64BEAt(dp, pos);
+            int batchLen = KafkaRecord.ReadI32BEAt(dp, pos + 8);
+            if (batchLen < 49 || batchLen > endAll - (pos + 12)) { break; }
             int nextBatchPos = batchStart + 12 + batchLen;
 
-            int partitionLeaderEpoch = r.ReadInt32();
-            int magic = r.ReadInt8();
+            int magic = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 16));
             if (magic != KafkaConstants.RECORD_BATCH_MAGIC) { break; }
 
-            int crc = r.ReadInt32();
-            int crcStart = r.Position();
+            int crc = KafkaRecord.ReadI32BEAt(dp, pos + 17);
+            int crcStart = pos + 21;
             int crcLen = nextBatchPos - crcStart;
             if (crcLen < 40) { break; }
             int actualCrc = (int)Buffer.Crc32C(data, crcStart, crcLen);
             if (actualCrc != crc) { break; }
-            int attr = r.ReadInt16();
+
+            int attr = KafkaRecord.ReadI16BEAt(dp, pos + 21);
             if ((attr & 7) != 0) {
                 // 暂未解压缩的压缩批次跳过整个 batch，避免把密文/压缩流当未压缩记录解析。
-                r.Seek(nextBatchPos);
+                pos = nextBatchPos;
                 continue;
             }
-            int lastOffsetDelta = r.ReadInt32();
-            long firstTs = r.ReadInt64();
-            long maxTs = r.ReadInt64();
-            long producerId = r.ReadInt64();
-            int producerEpoch = r.ReadInt16();
-            int baseSeq = r.ReadInt32();
-
-            int recordsCount = r.ReadInt32();
-            int remBatchBytes = nextBatchPos - r.Position();
+            long firstTs = KafkaRecord.ReadI64BEAt(dp, pos + 27);
+            int recordsCount = KafkaRecord.ReadI32BEAt(dp, pos + 57);
+            int rpos = pos + 61;
+            int remBatchBytes = nextBatchPos - rpos;
             int maxPossibleRecords = remBatchBytes / 6;
             if (recordsCount < 0 || recordsCount > maxPossibleRecords) { break; }
             if (recordsCount > 0 && recordsCount < 65536) { list.Reserve(list.Count + recordsCount); }
-            for (int i = 0; i < recordsCount && r.Position() < nextBatchPos; i = i + 1) {
-                KafkaRecord rec = KafkaRecord.DecodeRecordBounded(r, baseOffset, firstTs, nextBatchPos);
-                if (rec == null) { break; }
+
+            for (int i = 0; i < recordsCount && rpos < nextBatchPos; i = i + 1) {
+                int np = 0;
+                int recordLen = KafkaRecord.ReadVarint32At(dp, rpos, nextBatchPos, out np);
+                rpos = np;
+                if (recordLen <= 0 || rpos > nextBatchPos || recordLen > nextBatchPos - rpos) { break; }
+                int recordEnd = rpos + recordLen;
+
+                KafkaRecord rec = new KafkaRecord(false);
+                if (rpos >= recordEnd) { break; }
+                rpos = rpos + 1; // attr
+
+                if (rpos >= recordEnd) { break; }
+                long tsDelta = KafkaRecord.ReadVarint64At(dp, rpos, recordEnd, out np);
+                rpos = np;
+                rec.timestamp = firstTs + tsDelta;
+
+                if (rpos >= recordEnd) { break; }
+                int offsetDelta = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                rpos = np;
+                rec.offset = baseOffset + (long)offsetDelta;
+
+                // Key
+                if (rpos >= recordEnd) { break; }
+                int keyLen = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                rpos = np;
+                if (keyLen < -1 || keyLen > recordEnd - rpos) { break; }
+                if (keyLen > 0) {
+                    rec.key = NativeMemory.GetString(dp, rpos, keyLen);
+                    rpos = rpos + keyLen;
+                } else if (keyLen == 0) {
+                    rec.key = "";
+                }
+
+                // Value
+                if (rpos >= recordEnd) { break; }
+                int valLen = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                rpos = np;
+                if (valLen < -1 || valLen > recordEnd - rpos) { break; }
+                if (valLen > 0) {
+                    rec.value = NativeMemory.GetString(dp, rpos, valLen);
+                    rpos = rpos + valLen;
+                } else if (valLen == 0) {
+                    rec.value = "";
+                }
+
+                // Headers
+                if (rpos >= recordEnd) { break; }
+                int hCount = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                rpos = np;
+                int remAfterCount = recordEnd - rpos;
+                if (hCount < 0 || hCount > 4096 || hCount > remAfterCount / 2) { break; }
+                if (hCount > 0) {
+                    Dictionary<string, string> hdrs = new Dictionary<string, string>();
+                    bool hdrBad = false;
+                    for (int h = 0; h < hCount; h = h + 1) {
+                        if (rpos >= recordEnd) { hdrBad = true; break; }
+                        int hkLen = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                        rpos = np;
+                        if (hkLen < 0 || hkLen > recordEnd - rpos) { hdrBad = true; break; }
+                        string hk = hkLen > 0 ? NativeMemory.GetString(dp, rpos, hkLen) : "";
+                        rpos = rpos + hkLen;
+
+                        if (rpos >= recordEnd) { hdrBad = true; break; }
+                        int hvLen = KafkaRecord.ReadVarint32At(dp, rpos, recordEnd, out np);
+                        rpos = np;
+                        if (hvLen < -1 || hvLen > recordEnd - rpos) { hdrBad = true; break; }
+                        string hv = "";
+                        if (hvLen > 0) {
+                            hv = NativeMemory.GetString(dp, rpos, hvLen);
+                            rpos = rpos + hvLen;
+                        }
+                        if (hk.Length > 0) {
+                            hdrs[hk] = hv;
+                        }
+                    }
+                    if (hdrBad) { break; }
+                    rec.headers = hdrs;
+                }
+
+                rpos = recordEnd;
                 list.Add(rec);
             }
-            r.Seek(nextBatchPos);
+            pos = nextBatchPos;
         }
         return list;
     }

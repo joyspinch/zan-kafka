@@ -46,7 +46,7 @@ public class KafkaConnection {
         }
         KafkaConnection conn = new KafkaConnection(host, port);
         Socket.Initialize();
-        TcpClient client = await TcpClient.ConnectAsync(host, port);
+        TcpClient? client = await TcpClient.ConnectAsync(host, port);
         if (client == null) {
             return null;
         }
@@ -113,8 +113,48 @@ public class KafkaConnection {
         if (next != null) { next.Signal(); }
     }
 
+    // 单次分配封装 Kafka 请求帧：[4B 总长][2B apiKey][2B apiVersion][4B cid][2B clientIdLen][clientId][body]
+    private byte[] BuildRequestFrame(int apiKey, int apiVersion, int cid, byte[] bodyBuf, int bodyLen) {
+        string cidStr = this.clientId;
+        int cidLen = cidStr != null ? cidStr.Length : -1;
+        if (cidLen > 32767) { return null; }
+        int hdrLen = 10 + (cidLen > 0 ? cidLen : 0);
+        if (bodyLen < 0 || (long)hdrLen + (long)bodyLen > 67108864L) { return null; }
+        int totalMsgLen = hdrLen + bodyLen;
+        byte[] rawPkt = new byte[4 + totalMsgLen];
+        nint dp = (nint)rawPkt;
+        NativeMemory.WriteUnaligned<byte>(dp, (byte)((totalMsgLen >> 24) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)1, (byte)((totalMsgLen >> 16) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)2, (byte)((totalMsgLen >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)3, (byte)(totalMsgLen & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)4, (byte)((apiKey >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)5, (byte)(apiKey & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)6, (byte)((apiVersion >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)7, (byte)(apiVersion & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)8, (byte)((cid >> 24) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)9, (byte)((cid >> 16) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)10, (byte)((cid >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)11, (byte)(cid & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)12, (byte)((cidLen >> 8) & 255));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)13, (byte)(cidLen & 255));
+        int off = 14;
+        if (cidLen > 0) {
+            NativeMemory.Copy(dp + (nint)off, (nint)cidStr, cidLen);
+            off = off + cidLen;
+        }
+        if (bodyLen > 0 && bodyBuf != null) {
+            NativeMemory.Copy(dp + (nint)off, (nint)bodyBuf, bodyLen);
+        }
+        return rawPkt;
+    }
+
     // 仅发送请求帧不等待响应（用于 Produce acks=0）
     public async bool SendOnlyAsync(int apiKey, int apiVersion, byte[] bodyPayload) {
+        int bodyLen = bodyPayload != null ? bodyPayload.Length : 0;
+        return await this.SendOnlySliceAsync(apiKey, apiVersion, bodyPayload, bodyLen);
+    }
+
+    internal async bool SendOnlySliceAsync(int apiKey, int apiVersion, byte[] bodyBuf, int bodyLen) {
         if (!this.connected || this.sock < 0) { return false; }
         if (!await this.AcquireIoLockAsync()) { return false; }
         try {
@@ -126,26 +166,8 @@ public class KafkaConnection {
             int cid = this.nextCorrelationId;
             this.nextCorrelationId = this.nextCorrelationId + 1;
 
-            KafkaWriter hw = new KafkaWriter(32);
-            hw.WriteInt16(apiKey);
-            hw.WriteInt16(apiVersion);
-            hw.WriteInt32(cid);
-            hw.WriteString(this.clientId);
-            byte[] hdrBytes = hw.ToBytes();
-
-            int bodyLen = bodyPayload != null ? bodyPayload.Length : 0;
-            if (bodyLen < 0 || (long)hdrBytes.Length + (long)bodyLen > 67108864L) {
-                return false;
-            }
-            int totalMsgLen = hdrBytes.Length + bodyLen;
-
-            KafkaWriter pkt = new KafkaWriter(4 + totalMsgLen);
-            pkt.WriteInt32(totalMsgLen);
-            pkt.WriteRaw(hdrBytes, hdrBytes.Length);
-            if (bodyLen > 0) {
-                pkt.WriteRaw(bodyPayload, bodyLen);
-            }
-            byte[] rawPkt = pkt.ToBytes();
+            byte[] rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
+            if (rawPkt == null) { return false; }
             int sent = await Socket.SendAsync(s, rawPkt, rawPkt.Length);
             if (sent < rawPkt.Length) {
                 this.Shutdown();
@@ -159,6 +181,11 @@ public class KafkaConnection {
 
     // 发送标准 Kafka 请求并同步等待响应
     public async KafkaReader SendRequestAsync(int apiKey, int apiVersion, byte[] bodyPayload) {
+        int bodyLen = bodyPayload != null ? bodyPayload.Length : 0;
+        return await this.SendRequestSliceAsync(apiKey, apiVersion, bodyPayload, bodyLen);
+    }
+
+    internal async KafkaReader SendRequestSliceAsync(int apiKey, int apiVersion, byte[] bodyBuf, int bodyLen) {
         if (!this.connected || this.sock < 0) { return null; }
         if (!await this.AcquireIoLockAsync()) { return null; }
         try {
@@ -170,37 +197,18 @@ public class KafkaConnection {
             int cid = this.nextCorrelationId;
             this.nextCorrelationId = this.nextCorrelationId + 1;
 
-            // 1. 构造请求头 (Request Header v1)
-            KafkaWriter hw = new KafkaWriter(32);
-            hw.WriteInt16(apiKey);
-            hw.WriteInt16(apiVersion);
-            hw.WriteInt32(cid);
-            hw.WriteString(this.clientId);
-            byte[] hdrBytes = hw.ToBytes();
-
-            int bodyLen = bodyPayload != null ? bodyPayload.Length : 0;
-            if (bodyLen < 0 || (long)hdrBytes.Length + (long)bodyLen > 67108864L) {
-                return null;
-            }
-            int totalMsgLen = hdrBytes.Length + bodyLen;
-
-            // 2. 发送 4 字节大端总长度 + Header + Body
-            KafkaWriter pkt = new KafkaWriter(4 + totalMsgLen);
-            pkt.WriteInt32(totalMsgLen);
-            pkt.WriteRaw(hdrBytes, hdrBytes.Length);
-            if (bodyLen > 0) {
-                pkt.WriteRaw(bodyPayload, bodyLen);
-            }
-            byte[] rawPkt = pkt.ToBytes();
+            // 1. 单次分配封装请求帧 (Length + Request Header v1 + Body)
+            byte[] rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
+            if (rawPkt == null) { return null; }
             int sent = await Socket.SendAsync(s, rawPkt, rawPkt.Length);
             if (sent < rawPkt.Length) {
                 this.Shutdown();
                 return null;
             }
 
-            // 3. 读取 4 字节响应总长度（复用 lenScratch + IoPipe，零临时缓冲分配）
+            // 2. 读取 4 字节响应总长度（复用 lenScratch + IoPipe，零临时缓冲分配）
             byte[] lenBuf = this.lenScratch;
-            int rLen = await this.ReadExactAsync(s, lenBuf, 4);
+            int rLen = await this.ReadExactIntoAsync(s, lenBuf, 0, 4);
             if (rLen < 4) {
                 this.Shutdown();
                 return null;
@@ -212,11 +220,11 @@ public class KafkaConnection {
                 return null;
             }
 
-            // 4. 读取完整的响应内容体（>64 KiB 增量读取，防止 4 字节帧头诱导 64 MiB 预分配 DoS）
+            // 3. 读取完整的响应内容体（>64 KiB 增量读取，防止 4 字节帧头诱导 64 MiB 预分配 DoS）
             byte[] respBuf = null;
             if (respLen <= 65536) {
                 respBuf = new byte[respLen];
-                int rBody = await this.ReadExactAsync(s, respBuf, respLen);
+                int rBody = await this.ReadExactIntoAsync(s, respBuf, 0, respLen);
                 if (rBody < respLen) {
                     this.Shutdown();
                     return null;
@@ -229,7 +237,7 @@ public class KafkaConnection {
                 }
             }
 
-            // 5. 解析 Response Header (读取 correlation_id 并校验匹配)
+            // 4. 解析 Response Header (读取 correlation_id 并校验匹配)
             KafkaReader r = new KafkaReader(respBuf);
             int respCid = r.ReadInt32();
             if (respCid != cid) {
@@ -244,20 +252,28 @@ public class KafkaConnection {
         }
     }
 
-    private async int ReadExactAsync(nint s, byte[] outBuf, int count) {
+    private async int ReadExactIntoAsync(nint s, byte[] outBuf, int dstOffset, int count) {
         if (s < 0 || outBuf == null || count <= 0) { return 0; }
         if (this.readPipe == null) {
             this.readPipe = new IoPipe();
         }
         IoPipe pipe = this.readPipe;
         int received = 0;
-        long startMs = Stopwatch.GetMilliseconds();
+        // 快路径：IoPipe 已有足够字节时跳过时钟查询与锁检查
+        int fastAvail = pipe.ReadableBytes();
+        if (fastAvail >= count) {
+            return pipe.Read(outBuf, dstOffset, count);
+        }
+        if (fastAvail > 0) {
+            received = pipe.Read(outBuf, dstOffset, fastAvail);
+        }
+        long startMs = this.timeoutMs > 0 ? Stopwatch.GetMilliseconds() : 0L;
         while (received < count) {
             int avail = pipe.ReadableBytes();
             if (avail > 0) {
                 int take = count - received;
                 if (take > avail) { take = avail; }
-                int got = pipe.Read(outBuf, received, take);
+                int got = pipe.Read(outBuf, dstOffset + received, take);
                 received = received + got;
                 if (received >= count) { break; }
             }
@@ -298,10 +314,8 @@ public class KafkaConnection {
                 buf = grown;
                 cap = (int)nc;
             }
-            byte[] chunkBuf = new byte[want];
-            int got = await this.ReadExactAsync(s, chunkBuf, want);
+            int got = await this.ReadExactIntoAsync(s, buf, received, want);
             if (got < want) { return null; }
-            Array.Copy(chunkBuf, 0, buf, received, want);
             received = received + want;
         }
         return buf;

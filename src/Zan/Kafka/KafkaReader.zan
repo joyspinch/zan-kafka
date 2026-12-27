@@ -6,13 +6,20 @@ namespace Zan.Kafka;
 // Kafka 二进制网络协议大端序反序列化解析器（基于 System.Buffers.Binary.BinaryBufferReader）
 public class KafkaReader {
     private BinaryBufferReader reader;
+    private byte[] rawBuf;
 
     public KafkaReader(byte[] buffer) {
+        this.rawBuf = buffer;
         this.reader = new BinaryBufferReader(buffer);
     }
 
     public KafkaReader(byte[] buffer, int offset, int length) {
+        this.rawBuf = buffer;
         this.reader = new BinaryBufferReader(buffer, offset, length);
+    }
+
+    internal byte[] RawBuffer() {
+        return this.rawBuf;
     }
 
     public int Position() {

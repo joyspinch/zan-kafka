@@ -42,7 +42,7 @@ public class KafkaProducer {
             }
         }
 
-        KafkaReader r = await this.conn.SendRequestAsync(KafkaConstants.API_METADATA, 1, w.ToBytes());
+        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_METADATA, 1, w.Buffer(), w.Length());
         if (r == null) { return null; }
 
         // 解析 Brokers（按剩余字节设上界防畸形计数触发 DoS 循环）
@@ -137,11 +137,11 @@ public class KafkaProducer {
 
         // 3. 发送请求（acks=0 时 broker 不返回 ProduceResponse，走只写路径避免永久阻塞）
         if (this.acks == KafkaConstants.ACKS_NONE) {
-            bool ok = await this.conn.SendOnlyAsync(KafkaConstants.API_PRODUCE, 3, w.ToBytes());
+            bool ok = await this.conn.SendOnlySliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
             return new ProduceResult(topic, partition, -1L,
                 ok ? KafkaConstants.ERR_NONE : KafkaConstants.ERR_NETWORK_EXCEPTION, 0L);
         }
-        KafkaReader r = await this.conn.SendRequestAsync(KafkaConstants.API_PRODUCE, 3, w.ToBytes());
+        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
         if (r == null) {
             return new ProduceResult(topic, partition, -1L, KafkaConstants.ERR_NETWORK_EXCEPTION, 0L);
         }
