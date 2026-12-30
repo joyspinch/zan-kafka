@@ -6,19 +6,19 @@ namespace Zan.Kafka;
 // Kafka 二进制网络协议大端序反序列化解析器（基于 System.Buffers.Binary.BinaryBufferReader）
 public class KafkaReader {
     private BinaryBufferReader reader;
-    private byte[] rawBuf;
+    private byte[]? rawBuf;
 
-    public KafkaReader(byte[] buffer) {
+    public KafkaReader(byte[]? buffer) {
         this.rawBuf = buffer;
         this.reader = new BinaryBufferReader(buffer);
     }
 
-    public KafkaReader(byte[] buffer, int offset, int length) {
+    public KafkaReader(byte[]? buffer, int offset, int length) {
         this.rawBuf = buffer;
         this.reader = new BinaryBufferReader(buffer, offset, length);
     }
 
-    internal byte[] RawBuffer() {
+    internal byte[]? RawBuffer() {
         return this.rawBuf;
     }
 
@@ -65,7 +65,7 @@ public class KafkaReader {
     }
 
     // 读取标准 Kafka 字符串：2 字节大端有符号长度（-1 为 null）
-    public string ReadString() {
+    public string? ReadString() {
         int len = this.ReadInt16();
         if (len < 0) { return null; }
         if (len == 0) { return ""; }
@@ -73,13 +73,13 @@ public class KafkaReader {
         return this.reader.ReadStringUtf8(len);
     }
 
-    public string ReadStringRaw(int len) {
+    public string? ReadStringRaw(int len) {
         if (len <= 0 || this.Remaining() < len) { return ""; }
         return this.reader.ReadStringUtf8(len);
     }
 
     // 读取标准 Kafka 字节数组：4 字节大端有符号长度（-1 为 null）
-    public byte[] ReadBytes() {
+    public byte[]? ReadBytes() {
         int len = this.ReadInt32();
         if (len < 0) { return null; }
         if (len == 0) { return new byte[0]; }

@@ -41,7 +41,7 @@ public class KafkaWriter {
     }
 
     // 写入标准 Kafka 字符串：2 字节有符号大端长度 + 字符串内容（-1 表示 null）
-    public void WriteString(string s) {
+    public void WriteString(string? s) {
         if (s == null) {
             this.writer.WriteInt16BE(-1);
             return;
@@ -56,7 +56,7 @@ public class KafkaWriter {
         }
     }
 
-    public void WriteStringRaw(string s) {
+    public void WriteStringRaw(string? s) {
         if (s == null || s.Length == 0) { return; }
         this.writer.WriteStringUtf8(s);
     }

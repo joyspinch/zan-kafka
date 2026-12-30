@@ -20,7 +20,7 @@ public class KafkaConnection {
     private object syncLock;
     private bool ioBusy;
     private Queue<AsyncGate> ioWaiters;
-    private IoPipe readPipe;
+    private IoPipe? readPipe;
     private byte[] lenScratch;
 
     public KafkaConnection(string host, int port) {
@@ -38,7 +38,7 @@ public class KafkaConnection {
         this.lenScratch = new byte[4];
     }
 
-    public static async KafkaConnection ConnectAsync(string host, int port) {
+    public static async KafkaConnection? ConnectAsync(string host, int port) {
         if (host == null || host.Length == 0 || port <= 0 || port > 65535) { return null; }
         for (int i = 0; i < host.Length; i = i + 1) {
             int c = host[i] & 255;
@@ -66,7 +66,7 @@ public class KafkaConnection {
 
     private async bool AcquireIoLockAsync() {
         while (true) {
-            AsyncGate gate = null;
+            AsyncGate? gate = null;
             lock (this.syncLock) {
                 if (!this.connected || this.sock < 0) { return false; }
                 if (!this.ioBusy) {
@@ -85,9 +85,9 @@ public class KafkaConnection {
     }
 
     private void ReleaseIoLock() {
-        AsyncGate next = null;
+        AsyncGate? next = null;
         nint closeSock = -1;
-        IoPipe closePipe = null;
+        IoPipe? closePipe = null;
         lock (this.syncLock) {
             this.ioBusy = false;
             if (!this.connected) {
@@ -114,7 +114,7 @@ public class KafkaConnection {
     }
 
     // 单次分配封装 Kafka 请求帧：[4B 总长][2B apiKey][2B apiVersion][4B cid][2B clientIdLen][clientId][body]
-    private byte[] BuildRequestFrame(int apiKey, int apiVersion, int cid, byte[] bodyBuf, int bodyLen) {
+    private byte[]? BuildRequestFrame(int apiKey, int apiVersion, int cid, byte[] bodyBuf, int bodyLen) {
         string cidStr = this.clientId;
         int cidLen = cidStr != null ? cidStr.Length : -1;
         if (cidLen > 32767) { return null; }
@@ -166,7 +166,7 @@ public class KafkaConnection {
             int cid = this.nextCorrelationId;
             this.nextCorrelationId = this.nextCorrelationId + 1;
 
-            byte[] rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
+            byte[]? rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
             if (rawPkt == null) { return false; }
             int sent = await Socket.SendAsync(s, rawPkt, rawPkt.Length);
             if (sent < rawPkt.Length) {
@@ -180,12 +180,12 @@ public class KafkaConnection {
     }
 
     // 发送标准 Kafka 请求并同步等待响应
-    public async KafkaReader SendRequestAsync(int apiKey, int apiVersion, byte[] bodyPayload) {
+    public async KafkaReader? SendRequestAsync(int apiKey, int apiVersion, byte[] bodyPayload) {
         int bodyLen = bodyPayload != null ? bodyPayload.Length : 0;
         return await this.SendRequestSliceAsync(apiKey, apiVersion, bodyPayload, bodyLen);
     }
 
-    internal async KafkaReader SendRequestSliceAsync(int apiKey, int apiVersion, byte[] bodyBuf, int bodyLen) {
+    internal async KafkaReader? SendRequestSliceAsync(int apiKey, int apiVersion, byte[] bodyBuf, int bodyLen) {
         if (!this.connected || this.sock < 0) { return null; }
         if (!await this.AcquireIoLockAsync()) { return null; }
         try {
@@ -198,7 +198,7 @@ public class KafkaConnection {
             this.nextCorrelationId = this.nextCorrelationId + 1;
 
             // 1. 单次分配封装请求帧 (Length + Request Header v1 + Body)
-            byte[] rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
+            byte[]? rawPkt = this.BuildRequestFrame(apiKey, apiVersion, cid, bodyBuf, bodyLen);
             if (rawPkt == null) { return null; }
             int sent = await Socket.SendAsync(s, rawPkt, rawPkt.Length);
             if (sent < rawPkt.Length) {
@@ -221,7 +221,7 @@ public class KafkaConnection {
             }
 
             // 3. 读取完整的响应内容体（>64 KiB 增量读取，防止 4 字节帧头诱导 64 MiB 预分配 DoS）
-            byte[] respBuf = null;
+            byte[]? respBuf = null;
             if (respLen <= 65536) {
                 respBuf = new byte[respLen];
                 int rBody = await this.ReadExactIntoAsync(s, respBuf, 0, respLen);
@@ -252,51 +252,51 @@ public class KafkaConnection {
         }
     }
 
-    private async int ReadExactIntoAsync(nint s, byte[] outBuf, int dstOffset, int count) {
+    private async int ReadExactIntoAsync(nint s, byte[]? outBuf, int dstOffset, int count) {
         if (s < 0 || outBuf == null || count <= 0) { return 0; }
         if (this.readPipe == null) {
             this.readPipe = new IoPipe();
         }
-        IoPipe pipe = this.readPipe;
+        IoPipe? pipe = this.readPipe;
         int received = 0;
         // 快路径：IoPipe 已有足够字节时跳过时钟查询与锁检查
-        int fastAvail = pipe.ReadableBytes();
+        int fastAvail = pipe!.ReadableBytes();
         if (fastAvail >= count) {
-            return pipe.Read(outBuf, dstOffset, count);
+            return pipe!.Read(outBuf, dstOffset, count);
         }
         if (fastAvail > 0) {
-            received = pipe.Read(outBuf, dstOffset, fastAvail);
+            received = pipe!.Read(outBuf, dstOffset, fastAvail);
         }
         long startMs = this.timeoutMs > 0 ? Stopwatch.GetMilliseconds() : 0L;
         while (received < count) {
-            int avail = pipe.ReadableBytes();
+            int avail = pipe!.ReadableBytes();
             if (avail > 0) {
                 int take = count - received;
                 if (take > avail) { take = avail; }
-                int got = pipe.Read(outBuf, dstOffset + received, take);
+                int got = pipe!.Read(outBuf, dstOffset + received, take);
                 received = received + got;
                 if (received >= count) { break; }
             }
             bool alive = false;
             lock (this.syncLock) { alive = this.connected; }
             if (!alive) { return -1; }
-            int cap = pipe.ContiguousWritable();
+            int cap = pipe!.ContiguousWritable();
             if (cap <= 0) { return -1; }
             int n = 0;
             if (this.timeoutMs > 0) {
                 int rem = this.timeoutMs - (int)(Stopwatch.GetMilliseconds() - startMs);
                 if (rem <= 0) { return -1; }
-                n = await Socket.RecvPtrAsync(s, pipe.WritePtr(), cap, rem);
+                n = await Socket.RecvPtrAsync(s, pipe!.WritePtr(), cap, rem);
             } else {
-                n = await Socket.RecvPtrAsync(s, pipe.WritePtr(), cap);
+                n = await Socket.RecvPtrAsync(s, pipe!.WritePtr(), cap);
             }
             if (n <= 0) { return -1; }
-            pipe.AdvanceWriter(n);
+            pipe!.AdvanceWriter(n);
         }
         return received;
     }
 
-    private async byte[] ReadIncrementalResponseAsync(nint s, int totalLen) {
+    private async byte[]? ReadIncrementalResponseAsync(nint s, int totalLen) {
         if (s < 0 || totalLen <= 0) { return null; }
         int cap = 65536;
         if (cap > totalLen) { cap = totalLen; }
@@ -329,8 +329,8 @@ public class KafkaConnection {
     public void Close() {
         nint shutdownSock = -1;
         nint closeSock = -1;
-        IoPipe closePipe = null;
-        List<AsyncGate> toWake = null;
+        IoPipe? closePipe = null;
+        List<AsyncGate>? toWake = null;
         lock (this.syncLock) {
             this.connected = false;
             if (this.sock >= 0) {

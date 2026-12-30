@@ -4,13 +4,13 @@ namespace Zan.Kafka;
 
 // Kafka 消息投递确认结果实体模型
 public class ProduceResult {
-    public string topic;
+    public string? topic;
     public int partition;
     public long offset;
     public int errorCode;
     public long logAppendTime;
 
-    public ProduceResult(string topic, int partition, long offset, int errorCode, long logAppendTime) {
+    public ProduceResult(string? topic, int partition, long offset, int errorCode, long logAppendTime) {
         this.topic = topic;
         this.partition = partition;
         this.offset = offset;

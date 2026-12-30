@@ -4,7 +4,7 @@ namespace Zan.Kafka;
 
 // Kafka 高性能异步生产者客户端
 public class KafkaProducer {
-    private KafkaConnection conn;
+    private KafkaConnection? conn;
     public int acks;
     public int timeoutMs;
 
@@ -15,22 +15,22 @@ public class KafkaProducer {
     }
 
     // 极简异步连接（使用 Kafka 默认端口 9092）
-    public static async KafkaProducer CreateAsync(string host) {
+    public static async KafkaProducer? CreateAsync(string host) {
         return await KafkaProducer.CreateAsync(host, KafkaConstants.DEFAULT_PORT);
     }
 
-    public static async KafkaProducer CreateAsync(string host, int port) {
-        KafkaConnection c = await KafkaConnection.ConnectAsync(host, port);
+    public static async KafkaProducer? CreateAsync(string host, int port) {
+        KafkaConnection? c = await KafkaConnection.ConnectAsync(host, port);
         if (c == null) { return null; }
         return new KafkaProducer(c);
     }
 
     public bool IsConnected() {
-        return this.conn != null && this.conn.IsConnected();
+        return this.conn != null && this.conn!.IsConnected();
     }
 
     // 查询集群与主题元数据 (Metadata API v1)
-    public async List<TopicMetadata> GetMetadataAsync(List<string> topics) {
+    public async List<TopicMetadata>? GetMetadataAsync(List<string> topics) {
         if (!this.IsConnected()) { return null; }
         KafkaWriter w = new KafkaWriter(64);
         if (topics == null || topics.Count == 0) {
@@ -42,7 +42,7 @@ public class KafkaProducer {
             }
         }
 
-        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_METADATA, 1, w.Buffer(), w.Length());
+        KafkaReader? r = await this.conn!.SendRequestSliceAsync(KafkaConstants.API_METADATA, 1, w.Buffer(), w.Length());
         if (r == null) { return null; }
 
         // 解析 Brokers（按剩余字节设上界防畸形计数触发 DoS 循环）
@@ -50,9 +50,9 @@ public class KafkaProducer {
         if (brokerCount < 0 || brokerCount > r.Remaining() / 12) { return null; }
         for (int i = 0; i < brokerCount && r.Remaining() >= 12; i = i + 1) {
             int nid = r.ReadInt32();
-            string bHost = r.ReadString();
+            string? bHost = r.ReadString();
             int bPort = r.ReadInt32();
-            string bRack = r.ReadString();
+            string? bRack = r.ReadString();
         }
 
         if (r.Remaining() < 8) { return null; }
@@ -64,7 +64,7 @@ public class KafkaProducer {
         List<TopicMetadata> res = new List<TopicMetadata>();
         for (int i = 0; i < topicCount && r.Remaining() >= 9; i = i + 1) {
             int tErr = r.ReadInt16();
-            string tName = r.ReadString();
+            string? tName = r.ReadString();
             bool isInternal = r.ReadUInt8() != 0;
 
             TopicMetadata tm = new TopicMetadata(tName, tErr);
@@ -99,12 +99,12 @@ public class KafkaProducer {
     }
 
     // 极简投递带 Key 消息至默认分区 0
-    public async ProduceResult SendAsync(string topic, string key, string value) {
+    public async ProduceResult SendAsync(string topic, string? key, string value) {
         return await this.SendAsync(topic, 0, key, value);
     }
 
     // 投递单条消息至指定主题与分区 (使用 Kafka 0.11+ RecordBatch v2 标准)
-    public async ProduceResult SendAsync(string topic, int partition, string key, string value) {
+    public async ProduceResult SendAsync(string topic, int partition, string? key, string value) {
         KafkaRecord rec = new KafkaRecord(key, value);
         List<KafkaRecord> list = new List<KafkaRecord>();
         list.Add(rec);
@@ -137,11 +137,11 @@ public class KafkaProducer {
 
         // 3. 发送请求（acks=0 时 broker 不返回 ProduceResponse，走只写路径避免永久阻塞）
         if (this.acks == KafkaConstants.ACKS_NONE) {
-            bool ok = await this.conn.SendOnlySliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
+            bool ok = await this.conn!.SendOnlySliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
             return new ProduceResult(topic, partition, -1L,
                 ok ? KafkaConstants.ERR_NONE : KafkaConstants.ERR_NETWORK_EXCEPTION, 0L);
         }
-        KafkaReader r = await this.conn.SendRequestSliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
+        KafkaReader? r = await this.conn!.SendRequestSliceAsync(KafkaConstants.API_PRODUCE, 3, w.Buffer(), w.Length());
         if (r == null) {
             return new ProduceResult(topic, partition, -1L, KafkaConstants.ERR_NETWORK_EXCEPTION, 0L);
         }
@@ -155,7 +155,7 @@ public class KafkaProducer {
             return new ProduceResult(topic, partition, -1L, KafkaConstants.ERR_UNKNOWN_TOPIC_OR_PARTITION, 0L);
         }
 
-        string respTopic = r.ReadString();
+        string? respTopic = r.ReadString();
         if (r.Remaining() < 4) {
             return new ProduceResult(topic, partition, -1L, KafkaConstants.ERR_NETWORK_EXCEPTION, 0L);
         }
@@ -178,7 +178,7 @@ public class KafkaProducer {
 
     public void Close() {
         if (this.conn != null) {
-            this.conn.Close();
+            this.conn!.Close();
             this.conn = null;
         }
     }

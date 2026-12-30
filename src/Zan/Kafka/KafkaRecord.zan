@@ -7,8 +7,8 @@ namespace Zan.Kafka;
 public class KafkaRecord {
     public long offset;
     public long timestamp;
-    public string key;
-    public string value;
+    public string? key;
+    public string? value;
     public Dictionary<string, string> headers;
 
     public KafkaRecord() {
@@ -27,7 +27,7 @@ public class KafkaRecord {
         this.headers = initHeaders ? new Dictionary<string, string>() : null;
     }
 
-    public KafkaRecord(string key, string value) {
+    public KafkaRecord(string? key, string value) {
         this.offset = 0L;
         this.timestamp = 0L;
         this.key = key;
@@ -177,19 +177,19 @@ public class KafkaRecord {
     // 将单条消息直写目标 writer（预算 bodyLen 零 scratch 中转与二次拷贝）
     public void EncodeRecordInto(KafkaWriter dst, long firstTimestamp, int offsetDelta) {
         long tsDelta = this.timestamp > 0L ? this.timestamp - firstTimestamp : 0L;
-        int kLen = this.key == null ? -1 : this.key.Length;
-        int vLen = this.value == null ? -1 : this.value.Length;
+        int kLen = this.key == null ? -1 : this.key!.Length;
+        int vLen = this.value == null ? -1 : this.value!.Length;
         int bodyLen = 1 + Varint64Size(tsDelta) + Varint32Size(offsetDelta);
         bodyLen = bodyLen + Varint32Size(kLen) + (kLen > 0 ? kLen : 0);
         bodyLen = bodyLen + Varint32Size(vLen) + (vLen > 0 ? vLen : 0);
         bool hasHeaders = this.headers != null && this.headers.Count > 0;
-        List<string> hkeys = null;
+        List<string>? hkeys = null;
         if (!hasHeaders) {
             bodyLen = bodyLen + 1; // varint(0)
         } else {
             hkeys = this.headers.Keys;
-            bodyLen = bodyLen + Varint32Size(hkeys.Count);
-            for (int i = 0; i < hkeys.Count; i = i + 1) {
+            bodyLen = bodyLen + Varint32Size(hkeys!.Count);
+            for (int i = 0; i < hkeys!.Count; i = i + 1) {
                 string hk = hkeys[i];
                 string hv = this.headers[hk];
                 bodyLen = bodyLen + Varint32Size(hk.Length) + hk.Length;
@@ -210,13 +210,13 @@ public class KafkaRecord {
         if (kLen > 0) { dst.WriteStringRaw(this.key); }
 
         dst.WriteVarint(vLen);
-        if (vLen > 0) { dst.WriteStringRaw(this.value); }
+        if (vLen > 0) { dst.WriteStringRaw(this.value!); }
 
         if (!hasHeaders) {
             dst.WriteVarint(0);
         } else {
-            dst.WriteVarint(hkeys.Count);
-            for (int i = 0; i < hkeys.Count; i = i + 1) {
+            dst.WriteVarint(hkeys!.Count);
+            for (int i = 0; i < hkeys!.Count; i = i + 1) {
                 string hk = hkeys[i];
                 string hv = this.headers[hk];
                 dst.WriteVarint(hk.Length);
@@ -232,20 +232,20 @@ public class KafkaRecord {
     }
 
     // 将单条消息序列化为 Record v2 字节流 (变长 Varint 编码)
-    public byte[] EncodeRecord(long firstTimestamp, int offsetDelta) {
+    public byte[]? EncodeRecord(long firstTimestamp, int offsetDelta) {
         KafkaWriter res = new KafkaWriter(72);
         this.EncodeRecordInto(res, firstTimestamp, offsetDelta);
         return res.ToBytes();
     }
 
     // 从 Record v2 二进制流解码单条 Record
-    public static KafkaRecord DecodeRecord(KafkaReader r, long baseOffset, long firstTimestamp) {
+    public static KafkaRecord? DecodeRecord(KafkaReader r, long baseOffset, long firstTimestamp) {
         if (r == null) { return null; }
         return KafkaRecord.DecodeRecordBounded(r, baseOffset, firstTimestamp, r.Position() + r.Remaining());
     }
 
     // 在给定批次上界 maxEnd 内解码单条 Record，防止畸形 recordLen 越过 batch 边界读取后续数据
-    internal static KafkaRecord DecodeRecordBounded(KafkaReader r, long baseOffset, long firstTimestamp, int maxEnd) {
+    internal static KafkaRecord? DecodeRecordBounded(KafkaReader r, long baseOffset, long firstTimestamp, int maxEnd) {
         if (r == null) { return null; }
         int bufEnd = r.Position() + r.Remaining();
         if (maxEnd > bufEnd) { maxEnd = bufEnd; }
@@ -293,15 +293,15 @@ public class KafkaRecord {
                 if (r.Position() >= recordEnd) { return null; }
                 int hkLen = r.ReadVarint();
                 if (hkLen < 0 || hkLen > recordEnd - r.Position()) { return null; }
-                string hk = r.ReadStringRaw(hkLen);
+                string? hk = r.ReadStringRaw(hkLen);
                 if (r.Position() >= recordEnd) { return null; }
                 int hvLen = r.ReadVarint();
                 if (hvLen < -1 || hvLen > recordEnd - r.Position()) { return null; }
-                string hv = "";
+                string? hv = "";
                 if (hvLen >= 0) {
                     hv = r.ReadStringRaw(hvLen);
                 }
-                if (hk.Length > 0) {
+                if (hk!.Length > 0) {
                     rec.headers[hk] = hv;
                 }
             }
@@ -322,8 +322,8 @@ public class KafkaRecord {
         long firstTs = now;
         long maxTs = now;
         int[] bodyLens = new int[cnt];
-        List<string>[] hdrKeys = null;
-        string[][] hdrVals = null;
+        List<string>[]? hdrKeys = null;
+        string[][]? hdrVals = null;
         int recordsBytes = 0;
 
         for (int i = 0; i < cnt; i = i + 1) {
@@ -337,8 +337,8 @@ public class KafkaRecord {
             }
             if (rec.timestamp > maxTs) { maxTs = rec.timestamp; }
             long tsDelta = rec.timestamp > 0L ? rec.timestamp - firstTs : 0L;
-            int kLen = rec.key == null ? -1 : rec.key.Length;
-            int vLen = rec.value == null ? -1 : rec.value.Length;
+            int kLen = rec.key == null ? -1 : rec.key!.Length;
+            int vLen = rec.value == null ? -1 : rec.value!.Length;
             int bl = 1 + (tsDelta == 0L ? 1 : KafkaRecord.Varint64Size(tsDelta)) + KafkaRecord.Varint32Size(i)
                 + (kLen < 64 ? 1 : KafkaRecord.Varint32Size(kLen)) + (kLen > 0 ? kLen : 0)
                 + (vLen < 64 ? 1 : KafkaRecord.Varint32Size(vLen)) + (vLen > 0 ? vLen : 0);
@@ -421,7 +421,7 @@ public class KafkaRecord {
                 NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // zigzag(-1)
                 pos = pos + 1;
             } else {
-                int kLen = rec.key.Length;
+                int kLen = rec.key!.Length;
                 pos = KafkaRecord.WriteVarint32At(dp, pos, kLen);
                 if (kLen > 0) {
                     NativeMemory.Copy(dp + (nint)pos, (nint)rec.key, kLen);
@@ -433,7 +433,7 @@ public class KafkaRecord {
                 NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)1); // zigzag(-1)
                 pos = pos + 1;
             } else {
-                int vLen = rec.value.Length;
+                int vLen = rec.value!.Length;
                 pos = KafkaRecord.WriteVarint32At(dp, pos, vLen);
                 if (vLen > 0) {
                     NativeMemory.Copy(dp + (nint)pos, (nint)rec.value, vLen);
@@ -480,7 +480,7 @@ public class KafkaRecord {
     }
 
     // 从二进制字节流解析连续的 RecordBatch 序列并提取所有消息（直接指针扫描，零包装调用开销）
-    public static List<KafkaRecord> ParseRecordBatch(byte[] data, int offset, int length) {
+    public static List<KafkaRecord> ParseRecordBatch(byte[]? data, int offset, int length) {
         List<KafkaRecord> list = new List<KafkaRecord>();
         if (data == null || offset < 0 || length < 61 || offset > data.Length - length) { return list; }
 
