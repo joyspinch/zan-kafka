@@ -34,8 +34,16 @@ public class KafkaRecord {
         this.headers = new Dictionary<string, string>();
     }
 
+    private static uint ZigZag32(int v) {
+        return v >= 0 ? ((uint)v << 1) : ((((uint)(-(v + 1))) << 1) | 1U);
+    }
+
+    private static ulong ZigZag64(long v) {
+        return v >= 0L ? ((ulong)v << 1) : ((((ulong)(-(v + 1L))) << 1) | 1UL);
+    }
+
     private static int Varint32Size(int v) {
-        uint u = (uint)((v << 1) ^ (v >> 31));
+        uint u = KafkaRecord.ZigZag32(v);
         if (u < 128U) { return 1; }
         if (u < 16384U) { return 2; }
         if (u < 2097152U) { return 3; }
@@ -44,7 +52,7 @@ public class KafkaRecord {
     }
 
     private static int Varint64Size(long v) {
-        ulong u = (ulong)((v << 1) ^ (v >> 63));
+        ulong u = KafkaRecord.ZigZag64(v);
         if (u < 128UL) { return 1; }
         int n = 1;
         while (u >= 128UL) {
@@ -66,6 +74,13 @@ public class KafkaRecord {
         NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 3), (byte)(v & 255));
     }
 
+    private static void WriteU32BEAt(nint dp, int pos, uint v) {
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((v >> 24) & 255U));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)((v >> 16) & 255U));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 2), (byte)((v >> 8) & 255U));
+        NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 3), (byte)(v & 255U));
+    }
+
     private static void WriteI64BEAt(nint dp, int pos, long v) {
         NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)((v >> 56) & 255L));
         NativeMemory.WriteUnaligned<byte>(dp + (nint)(pos + 1), (byte)((v >> 48) & 255L));
@@ -78,7 +93,7 @@ public class KafkaRecord {
     }
 
     private static int WriteVarint32At(nint dp, int pos, int v) {
-        uint u = (uint)((v << 1) ^ (v >> 31));
+        uint u = KafkaRecord.ZigZag32(v);
         if (u < 128U) {
             NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
             return pos + 1;
@@ -93,7 +108,7 @@ public class KafkaRecord {
     }
 
     private static int WriteVarint64At(nint dp, int pos, long v) {
-        ulong u = (ulong)((v << 1) ^ (v >> 63));
+        ulong u = KafkaRecord.ZigZag64(v);
         if (u < 128UL) {
             NativeMemory.WriteUnaligned<byte>(dp + (nint)pos, (byte)u);
             return pos + 1;
@@ -113,64 +128,71 @@ public class KafkaRecord {
         return (b0 << 8) | b1;
     }
 
+    private static uint ReadU32BEAt(nint dp, int pos) {
+        return ((uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 24)
+            | ((uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 16)
+            | ((uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 8)
+            | (uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3));
+    }
+
     private static int ReadI32BEAt(nint dp, int pos) {
-        return ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 24)
-            | ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 16)
-            | ((int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 8)
-            | (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3));
+        uint u = KafkaRecord.ReadU32BEAt(dp, pos);
+        int signBit = -2147483647 - 1;
+        return (int)(u & 0x7FFFFFFFU) | ((u & 0x80000000U) != 0U ? signBit : 0);
     }
 
     private static long ReadI64BEAt(nint dp, int pos) {
-        return ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 56)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 48)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 40)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3)) << 32)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 4)) << 24)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 5)) << 16)
-            | ((long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 6)) << 8)
-            | (long)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 7));
+        ulong u = ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos) << 56)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 1)) << 48)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 2)) << 40)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 3)) << 32)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 4)) << 24)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 5)) << 16)
+            | ((ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 6)) << 8)
+            | (ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 7));
+        return (long)(u & 0x7FFFFFFFFFFFFFFFUL) | ((u & 0x8000000000000000UL) != 0UL ? (-9223372036854775807L - 1L) : 0L);
     }
 
     private static int ReadVarint32At(nint dp, int pos, int limit, out int nextPos) {
         if (pos >= limit) { nextPos = pos; return 0; }
-        int b0 = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
-        if (b0 < 128) {
+        uint b0 = (uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
+        if (b0 < 128U) {
             nextPos = pos + 1;
-            return (int)(((uint)b0 >> 1) ^ (uint)(-(b0 & 1)));
+            return (int)(b0 >> 1) ^ ((b0 & 1U) != 0U ? -1 : 0);
         }
-        uint u = (uint)(b0 & 127);
+        uint u = b0 & 127U;
         int shift = 7;
         int p = pos + 1;
         while (p < limit && shift < 35) {
-            int b = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
+            uint b = (uint)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
             p = p + 1;
-            u = u | ((uint)(b & 127) << shift);
-            if (b < 128) { break; }
+            u = u | ((b & 127U) << shift);
+            if (b < 128U) { break; }
             shift = shift + 7;
         }
         nextPos = p;
-        return (int)((u >> 1) ^ (uint)(-(int)(u & 1U)));
+        return (int)(u >> 1) ^ ((u & 1U) != 0U ? -1 : 0);
     }
 
     private static long ReadVarint64At(nint dp, int pos, int limit, out int nextPos) {
         if (pos >= limit) { nextPos = pos; return 0L; }
-        int b0 = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
-        if (b0 < 128) {
+        ulong b0 = (ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)pos);
+        if (b0 < 128UL) {
             nextPos = pos + 1;
-            return (long)(((ulong)b0 >> 1) ^ (ulong)(-(long)(b0 & 1)));
+            return (long)(b0 >> 1) ^ ((b0 & 1UL) != 0UL ? -1L : 0L);
         }
-        ulong u = (ulong)(b0 & 127);
+        ulong u = b0 & 127UL;
         int shift = 7;
         int p = pos + 1;
         while (p < limit && shift < 70) {
-            int b = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
+            ulong b = (ulong)NativeMemory.ReadUnaligned<byte>(dp + (nint)p);
             p = p + 1;
-            u = u | ((ulong)(b & 127) << shift);
-            if (b < 128) { break; }
+            u = u | ((b & 127UL) << shift);
+            if (b < 128UL) { break; }
             shift = shift + 7;
         }
         nextPos = p;
-        return (long)((u >> 1) ^ (ulong)(-(long)(u & 1UL)));
+        return (long)(u >> 1) ^ ((u & 1UL) != 0UL ? -1L : 0L);
     }
 
     // 将单条消息直写目标 writer（预算 bodyLen 零 scratch 中转与二次拷贝）
@@ -472,9 +494,9 @@ public class KafkaRecord {
             }
         }
 
-        // 原地硬件加速 Castagnoli CRC32C 回填（零二次拷贝）
-        int crcVal = (int)Buffer.Crc32C(buf, 21, totalLen - 21);
-        KafkaRecord.WriteI32BEAt(dp, 17, crcVal);
+        // 原地硬件加速 Castagnoli CRC32C 回填（零二次拷贝，无符号 32 位防 -g 溢出）
+        uint crcVal = (uint)Buffer.Crc32C(buf, 21, totalLen - 21);
+        KafkaRecord.WriteU32BEAt(dp, 17, crcVal);
         return buf;
     }
 
@@ -497,11 +519,11 @@ public class KafkaRecord {
             int magic = (int)NativeMemory.ReadUnaligned<byte>(dp + (nint)(pos + 16));
             if (magic != KafkaConstants.RECORD_BATCH_MAGIC) { break; }
 
-            int crc = KafkaRecord.ReadI32BEAt(dp, pos + 17);
+            uint crc = KafkaRecord.ReadU32BEAt(dp, pos + 17);
             int crcStart = pos + 21;
             int crcLen = nextBatchPos - crcStart;
             if (crcLen < 40) { break; }
-            int actualCrc = (int)Buffer.Crc32C(data, crcStart, crcLen);
+            uint actualCrc = (uint)Buffer.Crc32C(data, crcStart, crcLen);
             if (actualCrc != crc) { break; }
 
             int attr = KafkaRecord.ReadI16BEAt(dp, pos + 21);
